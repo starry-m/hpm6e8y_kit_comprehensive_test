@@ -143,6 +143,127 @@ ethercat rescan             # 重新扫描总线
 
 通过片内 TSNS 读取芯片温度（原始值 1/256 °C），每 500 ms 更新一次，在网页概览与 OLED 第 8 行显示。
 
+## 排针 IO 扩展方案：DRV8305 FOC + MT6701
+
+本板原理图引出三组排针（详见 `boards/hpm6e8y_kit/hpm6e8y_kit_schematic.pdf` IO 页）：
+
+- **H2（2×10，PF 口）**：pin1/2 = PF2/PF3（OLED I2C2 占用），PF4~PF15、PF19、PF26~PF29 可用，pin20 = GND。
+- **H3（2×10，PC/PD/PE 口）**：PC2/3、PC6/7、PC10~13、PC16/17、PC22、PC29~31、PD7/8/9、PE4/PE5，pin20 = GND。
+- **H4（1×10）**：PB25/PB27/PB24/PB29/PB26/PB31/PB28/PB30，pin9 = +3.3V，pin10 = +5V。
+
+在不使用板载 FPGA（PPI）的前提下，H3 上的 PPI 复用脚均可自由使用；ECAT OUT 的 PE4/PE5 为软件 GPIO，可挪到其它空闲脚。基于现有已验证的 `samples/motor_ctrl/drv8305_foc`（BOOSTXL-DRV8305EVM + MT6701）方案，推荐引脚分配如下。
+
+### DRV8305 六路 PWM（PWM1 硬件互补对）
+
+| DRV8305 信号 | HPM 引脚 | 排针 | 复用功能 |
+|---|---|---|---|
+| INH_A | PF10 | H2-9 | PWM1_P_2 |
+| INL_A | PF11 | H2-10 | PWM1_P_3 |
+| INH_B | PF12 | H2-11 | PWM1_P_4 |
+| INL_B | PF13 | H2-12 | PWM1_P_5 |
+| INH_C | PF14 | H2-13 | PWM1_P_6 |
+| INL_C | PF15 | H2-14 | PWM1_P_7 |
+
+原先的 PD10~PD15 在本板已接 SDRAM，不能沿用；PF10~PF15 对应相同的 PWM1 P2~P7 通道，PWM 触发 TRGM0/ADC2 的逻辑无需改动。
+
+### 电流 / 母线电压采样
+
+| 信号 | HPM 引脚 | 排针 | ADC 通道 |
+|---|---|---|---|
+| ISEN_A | PF19 | H2-15 | ADC2_IN11 |
+| ISEN_C | PF27 | H2-16 | ADC2_IN00 |
+| ISEN_B | PF26 | H2-17 | ADC2_IN01 |
+| VSEN_PVDD | PF28 | H2-19 | ADC3_IN05 |
+| VSEN_A（可选） | PF29 | H2-18 | ADC3_IN04 |
+
+原方案的 PF16/17/18 在本板被 CAN4 和 USB0_PWR 占用；现有 FOC 闭环只需三相电流 + Vbus + MT6701，VSEN_A/B/C 不参与控制。若后续做无感 FOC，可用空闲的 PF7/PF8/PF9（ADC0/ADC1）扩展相电压采样。PF19/26/27/28/29 需设为模拟功能（`IOC_PAD_FUNC_CTL_ANALOG_MASK`）并清 PAD_CTL 的 keeper。
+
+### DRV8305 SPI1（配置 / 诊断）
+
+| DRV8305 信号 | HPM 引脚 | 排针 | 复用功能 |
+|---|---|---|---|
+| SCLK | PC10 | H3-5 | SPI1_SCLK（需 LOOP_BACK） |
+| SCS | PC11 | H3-6 | SPI1_CS_0 |
+| SDO → MISO | PC12 | H3-7 | SPI1_MISO |
+| SDI ← MOSI | PC13 | H3-8 | SPI1_MOSI |
+
+### DRV8305 控制 / 状态 GPIO
+
+| 信号 | HPM 引脚 | 排针 | 方向 |
+|---|---|---|---|
+| PWRGD | PC7 | H3-4 | 输入 |
+| EN_GATE | PC16 | H3-9 | 输出 |
+| WAKE | PC17 | H3-10 | 输出 |
+| nFAULT | PC22 | H3-11 | 输入（可中断） |
+
+### MT6701 编码器（SPI5）
+
+原 MT6701 使用 SPI0 的 PC4/PC5/PC6，但本板 PC4/PC5 是 CAN1，改用 H2 上的 SPI5（SSI 只读，不需要 MOSI）：
+
+| MT6701 信号 | HPM 引脚 | 排针 | 复用功能 |
+|---|---|---|---|
+| CLK / SCLK | PF4 | H2-3 | SPI5_SCLK（需 LOOP_BACK） |
+| CSN | PF5 | H2-4 | SPI5_CS_0 |
+| DO / MISO | PF6 | H2-5 | SPI5_MISO |
+| VCC | — | H4-9 | +3.3V |
+| GND | — | H2-20 / H3-20 | GND |
+
+代码侧将 `mt6701.c` 的 `MT6701_SPI` 由 `HPM_SPI0` 改为 `HPM_SPI5`，板级 pinmux/clock 增加 PF4/PF5/PF6 和 `clock_spi5`；MT6701 时序（模式 1、3×8 bit、8 MHz）保持不变。
+
+### 排针占用一览
+
+**H2：**
+
+| 针号 | 引脚 | 用途 |
+|---|---|---|
+| 1 | PF2 | OLED_SCL（保留） |
+| 2 | PF3 | OLED_SDA（保留） |
+| 3 | PF4 | MT6701 SCLK（SPI5） |
+| 4 | PF5 | MT6701 CSN（SPI5） |
+| 5 | PF6 | MT6701 MISO（SPI5） |
+| 6 | PF7 | 空闲（可选 ADC0_IN15 / VSEN_B） |
+| 7 | PF8 | 空闲（可选 ADC0_IN10 / VSEN_C） |
+| 8 | PF9 | 空闲 |
+| 9~14 | PF10~PF15 | DRV8305 六路 PWM1 P2~P7 |
+| 15 | PF19 | ISEN_A（ADC2_IN11） |
+| 16 | PF27 | ISEN_C（ADC2_IN00） |
+| 17 | PF26 | ISEN_B（ADC2_IN01） |
+| 18 | PF29 | 空闲（可选 VSEN_A，ADC3_IN04） |
+| 19 | PF28 | VSEN_PVDD（ADC3_IN05） |
+| 20 | GND | 地 |
+
+**H3：**
+
+| 针号 | 引脚 | 用途 |
+|---|---|---|
+| 1 | PC2 | 空闲（可放 ESC OUT1） |
+| 2 | PC3 | 空闲（可放 ESC OUT2） |
+| 3 | PC6 | 空闲 |
+| 4 | PC7 | PWRGD 输入 |
+| 5 | PC10 | DRV8305 SPI1 SCLK |
+| 6 | PC11 | DRV8305 SPI1 CS |
+| 7 | PC12 | DRV8305 SPI1 MISO（SDO） |
+| 8 | PC13 | DRV8305 SPI1 MOSI（SDI） |
+| 9 | PC16 | EN_GATE 输出 |
+| 10 | PC17 | WAKE 输出 |
+| 11 | PC22 | nFAULT 输入 |
+| 12 | PC29 | 空闲（QEI1_Z / SPI2_MOSI） |
+| 13 | PC30 | 空闲（QEI1_A） |
+| 14 | PC31 | 空闲（QEI1_B） |
+| 15 | PD7 | 空闲 |
+| 16 | PD8 | 空闲 |
+| 17 | PD9 | 空闲 |
+| 18 | PE4 | 空闲（原 ESC OUT1，可挪走） |
+| 19 | PE5 | 空闲（原 ESC OUT2，可挪走） |
+| 20 | GND | 地 |
+
+### 接线与移植注意事项
+
+- H2-20、H3-20 与 DRV8305 板、MT6701 共地；MT6701 的 3.3V 可从 H4-9 取电。BOOSTXL-DRV8305EVM 自身有 3.3V 稳压输出，不要和 HPM 板 3.3V 直接并联。
+- HPM SPI 主机做 MISO 采样时 SCLK 引脚需设置 `IOC_PAD_FUNC_CTL_LOOP_BACK_MASK`（SPI1 的 PC10、SPI5 的 PF4 都要设置），否则读回全 0xFF。
+- 与之前板子已验证的 `samples/motor_ctrl/drv8305_foc` 相比，移植改动集中在：PWM 引脚由 PD10~PD15 换为 H2 PF10~PF15；ADC2 电流通道由 `{8,12,13}` 改为 `{11,1,0}`；VSEN_PVDD 改为 ADC3_IN05；MT6701 由 SPI0 换为 SPI5（PF4/5/6）；板级 clock/pinmux 增加 `clock_pwm1 / clock_spi1 / clock_spi5 / clock_adc2 / clock_adc3`。
+- DRV8305 FOC 的 20 kHz 控制环中断负载较高，建议先做成独立 FOC 测试固件验证，不要与当前 EtherCAT/USB/lwIP/OLED 综合测试同时占用 Core0 跑满。
+
 ## 编译与烧录
 
 依赖：
