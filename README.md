@@ -31,7 +31,7 @@
 - 片外 SDRAM：U19 IS42S16160J-6BLI，32 MB，16 位，接 FEMC `DQ[15:0]`（低 16 位）
 - 以太网：RTL8211E，RGMII（ENET0，用于 CherryECAT 主站）
 - 8 路 MCAN：TCAN1044 收发器（STB 固定使能）
-- 显示：CH1115 OLED，I2C2（PF02=SCL，PF03=SDA，0x3C）
+- 显示：CH1115 OLED，I2C2（PF02=SCL，PF03=SDA，0x3C），页地址模式 + 按页链式 DMA 异步刷新（单次事务 ≤255B）
 - 调试：CherryUSB CMSIS-DAP，UART0 控制台（COM42，115200 8N1）
 - EtherCAT 从站 IO：输入 PA02/PA03（BOOT0/BOOT1），输出 PE04/PE05
 
@@ -162,7 +162,7 @@ src/web_ui.html       网页源码（生成 src/web_ui.h 内嵌到固件）
 src/web_ui.h          scripts/gen_web_ui.py 生成
 src/sdram_test.c      32 MB SDRAM 读写测试
 src/can_service.c     8 路 CAN 对测
-src/oled_app.c        CH1115 OLED 状态页
+src/oled_app.c        CH1115 OLED 状态页（I2C2 + HDMA 链式描述符异步刷新）
 src/temp_service.c    TSNS 内部温度读取
 src/app_shared.h      Core0/Core1 共享内存协议
 scripts/gen_web_ui.py web_ui.html -> web_ui.h 生成脚本

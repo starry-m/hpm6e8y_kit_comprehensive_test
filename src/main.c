@@ -348,6 +348,7 @@ int main(void)
     for (;;) {
         lwip_service_traffic();
         sys_check_timeouts();
+        oled_app_poll();
 
         if (bRunApplication) {
             MainLoop();
@@ -371,7 +372,7 @@ int main(void)
             temp_service_update();
         }
 
-        if ((get_uptime_ms() - oled_tick) >= 300U) {
+        if ((get_uptime_ms() - oled_tick) >= 50U) {
             app_status_t st;
             oled_status_t os;
             oled_tick = get_uptime_ms();

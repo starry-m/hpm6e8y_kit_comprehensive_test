@@ -21,6 +21,7 @@ typedef struct {
 } oled_status_t;
 
 void oled_app_init(void);
+void oled_app_poll(void);
 void oled_app_show(const oled_status_t *st);
 
 #endif /* OLED_APP_H */

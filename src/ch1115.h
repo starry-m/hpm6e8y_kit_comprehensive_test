@@ -40,5 +40,6 @@ struct ch1115 {
     void (*set_brightness)(uint8_t brightness);
 };
 struct ch1115 *ch1115_create(struct i2c_device *i2c);
+const uint8_t *ch1115_get_glyph_0806(char c);
 
 #endif // INC_5E3Y_TINY_COMPREHENSIVE_TEST_CH1115_H

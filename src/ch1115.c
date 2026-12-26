@@ -35,13 +35,13 @@ static struct ch1115_init_cmd init_cmds[] = {
     {0xDB, OLED_CMD}, // 设置VCOMH电压倍率
     {0x30, OLED_CMD}, // 建议的VCOMH电压倍率值
     {0x20, OLED_CMD}, // 设置内存地址模式
-    {0x02, OLED_CMD}, // 建议的内存地址模式值，页地址模式
+    {0x02, OLED_CMD}, // 页地址模式（CH1115 仅支持页地址模式）
     {0x8D, OLED_CMD}, // 设置充电泵使能
     {0x14, OLED_CMD}, // 开启充电泵
     {0xAF, OLED_CMD}  // 打开显示
 
 };
-static uint8_t GRAM_BUFFER[OLED_HEIGHT / 8][OLED_WIDTH] = {0}; // 显存缓冲区，128列x8页，每页8行
+static uint8_t GRAM_BUFFER[OLED_HEIGHT / 8][OLED_WIDTH] __attribute__((aligned(64))) = {0}; // 显存缓冲区，128列x8页，每页8行
 static void init();
 static void refresh();
 static void clear();
@@ -66,6 +66,12 @@ static struct ch1115 _instance = {
 struct ch1115 *ch1115_create(struct i2c_device *i2c) {
     _instance.i2c = i2c;
     return &_instance;
+}
+const uint8_t *ch1115_get_glyph_0806(char c) {
+    if ((c < ' ') || (c > '~')) {
+        c = ' ';
+    }
+    return asc2_0806[(uint8_t) c - ' '];
 }
 
 static void init() {
