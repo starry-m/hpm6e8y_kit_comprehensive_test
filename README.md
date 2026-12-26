@@ -150,6 +150,9 @@ ethercat rescan             # 重新扫描总线
 - **H2（2×10，PF 口）**：pin1/2 = PF2/PF3（OLED I2C2 占用），PF4~PF15、PF19、PF26~PF29 可用，pin20 = GND。
 - **H3（2×10，PC/PD/PE 口）**：PC2/3、PC6/7、PC10~13、PC16/17、PC22、PC29~31、PD7/8/9、PE4/PE5，pin20 = GND。
 - **H4（1×10）**：PB25/PB27/PB24/PB29/PB26/PB31/PB28/PB30，pin9 = +3.3V，pin10 = +5V。
+  - PB24~PB31 是普通 IO，可用作 GPIO、PWM3、SPI7、UART14/15、I2C4/5、QEI1、MCAN6/7 备选脚、ESC0_CTR 等（SDK 的 `hpm6e00sip` 板本身即把 PB24/PB25 当 GPIO 和 `TSW0_EVTO_0` 使用）。
+  - **唯一限制**：不能把这 8 个脚复用为 `XPI0.CA_*`（ALT14）或外接 CA Flash。片内 4 MB Flash 占用 XPI0 CA 端口，配置成 XPI0.CA 会与片内 Flash 冲突导致启动/XIP 取指异常；外部 Flash 只能走 XPI0 CB 或 XPI1。
+  - 使用前提：保持 `board.h` 中的启动头配置 `0xfcf90002 / 0x07 / 0x1000`（pin group 1）不变，pinmux 不要选择 `XPI0_CA_*`。H4 的 +5V 仅作电源脚，PB24~PB31 为 3.3 V IO，不支持 5 V 电平。
 
 本板原理图未使用 PPI/FPGA，H3 上的 PC/PD/PE 引脚均可自由使用；ECAT OUT 的 PE4/PE5 为软件 GPIO，可挪到其它空闲脚。基于现有已验证的 `samples/motor_ctrl/drv8305_foc`（BOOSTXL-DRV8305EVM + MT6701）方案，推荐引脚分配如下。
 
@@ -263,6 +266,7 @@ ethercat rescan             # 重新扫描总线
 - HPM SPI 主机做 MISO 采样时 SCLK 引脚需设置 `IOC_PAD_FUNC_CTL_LOOP_BACK_MASK`（SPI1 的 PC10、SPI5 的 PF4 都要设置），否则读回全 0xFF。
 - 与之前板子已验证的 `samples/motor_ctrl/drv8305_foc` 相比，移植改动集中在：PWM 引脚由 PD10~PD15 换为 H2 PF10~PF15；ADC2 电流通道由 `{8,12,13}` 改为 `{11,1,0}`；VSEN_PVDD 改为 ADC3_IN05；MT6701 由 SPI0 换为 SPI5（PF4/5/6）；板级 clock/pinmux 增加 `clock_pwm1 / clock_spi1 / clock_spi5 / clock_adc2 / clock_adc3`。
 - DRV8305 FOC 的 20 kHz 控制环中断负载较高，建议先做成独立 FOC 测试固件验证，不要与当前 EtherCAT/USB/lwIP/OLED 综合测试同时占用 Core0 跑满。
+- 本方案未使用 H4 的 PB24~PB31 是因为 H2/H3 已满足需求；如需额外 PWM3、SPI7 或 GPIO（例如挪动 ESC OUT 或扩展保护信号），可按上述限制使用 H4 的 PB24~PB31。
 
 ## 编译与烧录
 
