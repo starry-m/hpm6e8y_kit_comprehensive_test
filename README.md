@@ -102,7 +102,8 @@ ethercat rescan             # 重新扫描总线
 
 - `HPM_SDK_BASE` 指向 `C:/MCU/sdk_env_v1.11.0/hpm_sdk`
 - CherryECAT v3.0.0（`C:/MCU/CherryECAT`，已同步上游 master；如路径不同可通过 `-DCHERRYECAT_PATH=<path>` 指定）
-- 板级目录 `hpm_sdk/boards/hpm6e8y_kit`（ESC 端口层已内置在工程 `port/` 下）
+- 板级配置已内置在工程 `boards/hpm6e8y_kit/`（通过 `BOARD_SEARCH_PATH` 使用，无需再拷到 SDK）
+- ESC 端口层已内置在工程 `port/` 下
 
 ```bat
 cd /d C:\MCU\app_develop\hpm6e8y_kit_comprehensive_test
@@ -117,15 +118,31 @@ ninja
 烧录（板载 4 MB 片内 Flash）：
 
 ```bat
-cd /d %HPM_SDK_BASE%
-openocd -s boards/openocd -s ..\tools\openocd\tcl ^
+cd /d C:\MCU\app_develop\hpm6e8y_kit_comprehensive_test
+openocd -s "%HPM_SDK_BASE%\boards\openocd" -s "%HPM_SDK_BASE%\..\tools\openocd\tcl" -s . ^
         -f probes/cmsis_dap.cfg ^
         -f soc/hpm6e80-single-core.cfg ^
-        -f boards/hpm6e8y_kit.cfg ^
+        -f boards/hpm6e8y_kit/hpm6e8y_kit.cfg ^
         -c "adapter speed 1000" ^
         -c "init" ^
-        -c "program C:/MCU/app_develop/hpm6e8y_kit_comprehensive_test/flash_xip_debug/output/demo.elf verify reset exit"
+        -c "program flash_xip_debug/output/demo.elf verify reset exit"
 ```
+
+板级目录内容：
+
+```text
+boards/hpm6e8y_kit/
+  hpm6e8y_kit.yaml          板级描述（SDRAM 32M / 片内 Flash 4M / CMSIS-DAP / 特性）
+  board.c / board.h         板级初始化（SDRAM 内部 DQS + 延迟单元 13、时钟、外设）
+  pinmux.c / pinmux.h       引脚复用（不含 PX07 FEMC DQS）
+  clock.c / clock.h         时钟组配置
+  hpm6e8y_kit.cfg           OpenOCD 烧录配置（4MB 片内 Flash）
+  hpm6e8y_kit_schematic.pdf 原理图
+  doc/                      板卡实物图
+```
+
+其他 SDK 示例若要使用这块板，可在 cmake 时加
+`-DBOARD=hpm6e8y_kit -DBOARD_SEARCH_PATH=C:/MCU/app_develop/hpm6e8y_kit_comprehensive_test/boards`。
 
 > 本板 CMSIS-DAP 在 8 MHz 下偶发握手失败，建议加 `-c "adapter speed 1000"`。
 
@@ -134,6 +151,7 @@ openocd -s boards/openocd -s ..\tools\openocd\tcl ^
 ```text
 CMakeLists.txt        Core0 工程
 app.yaml              esc 依赖 + core1 linked_project
+boards/hpm6e8y_kit/   板级配置（yaml / board / pinmux / openocd cfg / 原理图）
 ecat_config.h / user_config.h / SSC/ / application/digital_io.c
                       从站 ecat_io 协议栈（SSC 由 SSC Tool 生成）
 core1/                Core1 工程（FreeRTOS + CherryECAT master + CherrySH）

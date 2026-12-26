@@ -21,6 +21,14 @@ if("${HPM_BUILD_TYPE}" STREQUAL "")
     set(HPM_BUILD_TYPE flash_xip)
 endif()
 
+# Board configuration is kept inside this repository (boards/hpm6e8y_kit)
+if(NOT DEFINED BOARD)
+    set(BOARD hpm6e8y_kit)
+endif()
+if(NOT DEFINED BOARD_SEARCH_PATH)
+    set(BOARD_SEARCH_PATH "${CMAKE_CURRENT_LIST_DIR}/boards" CACHE PATH "Custom board directory")
+endif()
+
 find_package(hpm-sdk REQUIRED HINTS $ENV{HPM_SDK_BASE})
 
 project(hpm6e8y_kit_comprehensive_test)
