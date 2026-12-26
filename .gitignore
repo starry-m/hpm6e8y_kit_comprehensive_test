@@ -1,0 +1,11 @@
+# CMake / Ninja build directories
+flash_xip_debug/
+build*/
+core1/*_debug/
+core1/*_flash_xip*/
+core1/build*/
+# generated Core1 image embedded into Core0 (see app.yaml linked_project)
+src/sec_core_img.c
+# IDE files and logs
+.vscode/
+*.log
