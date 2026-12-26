@@ -9,3 +9,6 @@ src/sec_core_img.c
 # IDE files and logs
 .vscode/
 *.log
+
+# OTA upgrade packages
+*.upd

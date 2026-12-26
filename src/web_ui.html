@@ -147,6 +147,7 @@ button:not(:disabled),select,input[type=text]{cursor:pointer}
       <button class="nav" data-view="master"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>EtherCAT 主站</span></button>
       <button class="nav" data-view="slave"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg><span>ESC 从站</span></button>
       <button class="nav" data-view="periph"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg><span>板载外设</span></button>
+      <button class="nav" data-view="ota"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span>固件升级 OTA</span></button>
     </nav>
     <div class="side-foot">HPM6E8YIGN1<br>双核 · EtherCAT · CAN<br>USB RNDIS Web</div>
   </aside>
@@ -322,7 +323,38 @@ button:not(:disabled),select,input[type=text]{cursor:pointer}
       </div>
       <div class="card pad" style="margin-top:16px">
         <h3>OLED 状态屏</h3>
-        <div class="desc">CH1115 128×64，I2C2（PF02/PF03，0x3C），每 300 ms 刷新，显示与网页同步的 SDRAM / 主站 / ESC / CAN 状态。</div>
+        <div class="desc">CH1115 128×64，I2C2（PF02/PF03，0x3C），20 fps 动画刷新，显示与网页同步的 SDRAM / 主站 / ESC / CAN 状态。</div>
+      </div>
+    </section>
+
+    <section class="page" id="v-ota">
+      <div class="head"><h1>固件升级 OTA</h1><span class="uptime" id="upOta">运行时间 --</span></div>
+      <div class="grid2">
+        <div class="card pad">
+          <h3>当前固件与分区</h3>
+          <dl class="kv"><dt>运行分区</dt><dd id="otaApp">--</dd></dl>
+          <dl class="kv"><dt>当前版本</dt><dd id="otaVer" class="mono">--</dd></dl>
+          <dl class="kv"><dt>Flash 布局</dt><dd class="mono">BOOTUSER 256K · APP1/APP2 888K</dd></dl>
+          <dl class="kv"><dt>备用槽</dt><dd id="otaSlot">--</dd></dl>
+          <dl class="kv"><dt>升级机制</dt><dd>后台写入备用槽 · CRC32 校验 · 重启由 bootuser 选择高版本分区（XPI REMAP）</dd></dl>
+          <div class="toolbar">
+            <button class="btn" onclick="cmd('reboot')">重启设备</button>
+          </div>
+          <div class="note">APP1 起始 0x80044000，APP2 起始 0x80122000；链接脚本为工程内 <span class="mono">linker/app_flash_xip_ota.ld</span>。</div>
+        </div>
+        <div class="card pad">
+          <h3>上传升级包</h3>
+          <div class="desc">选择由 scripts/pack_ota.py 生成的 .upd 全量升级包</div>
+          <div class="toolbar" style="margin-top:0">
+            <input type="file" id="otaFile" accept=".upd,.bin">
+          </div>
+          <div class="toolbar">
+            <button class="btn pri" id="otaBtn" onclick="startOta()">开始升级</button>
+          </div>
+          <div class="bar-track"><div class="bar-fill" id="otaBar"></div></div>
+          <div class="note" id="otaMsg">等待选择固件包</div>
+          <div class="note">升级过程中请勿断电或拔下 USB；写入 Flash 阶段网页可能短暂无响应，属正常现象。</div>
+        </div>
       </div>
     </section>
   </main>
@@ -359,7 +391,7 @@ function render(){
   $('pill').classList.toggle('on', alive);
   setText('pillText', alive ? '设备在线' : '离线');
   setText('pillUp', fmtUp(d.uptime_ms));
-  for (const id of ['upOverview','upMaster','upSlave','upPeriph']) setText(id, '运行时间 ' + fmtUp(d.uptime_ms));
+  for (const id of ['upOverview','upMaster','upSlave','upPeriph','upOta']) setText(id, '运行时间 ' + fmtUp(d.uptime_ms));
 
   /* overview */
   const masterOk = d.master_started && d.master_wc_actual === d.master_wc_expected && d.master_slave_count > 0;
@@ -437,6 +469,88 @@ function render(){
 
   if (!d.sdram_busy) $('btnSdram').disabled = false;
   if (!d.can_busy) $('btnCan').disabled = false;
+
+  /* OTA */
+  const otaApp = (d.ota_running_app | 0) + 1;
+  setText('otaApp', 'APP' + otaApp);
+  setText('otaSlot', otaApp === 1 ? 'APP2 (0x80122000)' : 'APP1 (0x80044000)');
+  setText('otaVer', `${d.ota_version} (0x${(d.ota_version >>> 0).toString(16)})`);
+  if (!otaUploading) {
+    if (d.ota_state === 1 && d.ota_total > 0) {
+      const p = Math.min(100, Math.round(d.ota_received * 100 / d.ota_total));
+      $('otaBar').style.width = p + '%';
+      $('otaBar').className = 'bar-fill';
+      $('otaMsg').textContent = `设备正在接收：${p}% (${d.ota_received}/${d.ota_total} bytes)`;
+      $('otaBtn').disabled = true;
+    } else if (d.ota_state === 2) {
+      $('otaBar').style.width = '100%';
+      $('otaBar').className = 'bar-fill ok';
+      $('otaMsg').textContent = '升级包已校验通过，等待设备重启…';
+    } else if (d.ota_state === 3) {
+      $('otaBar').className = 'bar-fill bad';
+      $('otaMsg').textContent = '上次升级失败，错误码 ' + d.ota_error;
+      $('otaBtn').disabled = false;
+    } else {
+      $('otaBtn').disabled = false;
+    }
+  }
+}
+
+let otaUploading = false;
+function startOta(){
+  if (otaUploading) return;
+  const f = $('otaFile').files[0];
+  if (!f) { toast('请选择 .upd 升级包'); return; }
+  if (!confirm('确定上传并升级固件？升级期间请勿断电。')) return;
+  otaUploading = true;
+  $('otaBtn').disabled = true;
+  $('otaBar').style.width = '0%';
+  $('otaBar').className = 'bar-fill';
+  $('otaMsg').textContent = `正在上传 ${f.name} (${f.size} bytes)…`;
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/ota', true);
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = (e) => {
+    if (e.lengthComputable && !xhr._devicePhase) {
+      const p = Math.floor(e.loaded * 100 / e.total);
+      $('otaBar').style.width = p + '%';
+      $('otaMsg').textContent = `正在上传 ${p}% (${e.loaded}/${e.total} bytes)`;
+      if (e.loaded >= e.total) {
+        xhr._devicePhase = true;
+        $('otaMsg').textContent = '上传完成，设备正在写入并校验 Flash…';
+      }
+    }
+  };
+  xhr.onload = () => {
+    otaUploading = false;
+    $('otaBtn').disabled = false;
+    try {
+      const j = JSON.parse(xhr.responseText);
+      if (j.ok) {
+        $('otaBar').style.width = '100%';
+        $('otaBar').className = 'bar-fill ok';
+        $('otaMsg').textContent = '升级成功，设备即将重启并切换到新固件…';
+        toast('OTA 升级成功，正在重启');
+        setTimeout(poll, 2500);
+      } else {
+        $('otaBar').className = 'bar-fill bad';
+        $('otaMsg').textContent = `升级失败：${j.msg} (err ${j.err})`;
+        toast('OTA 升级失败');
+        poll();
+      }
+    } catch (e) {
+      $('otaBar').className = 'bar-fill bad';
+      $('otaMsg').textContent = '升级响应异常，请检查设备状态';
+    }
+  };
+  xhr.onerror = () => {
+    otaUploading = false;
+    $('otaBtn').disabled = false;
+    $('otaBar').className = 'bar-fill bad';
+    $('otaMsg').textContent = '上传连接中断，请刷新页面查看设备是否已重启';
+    toast('OTA 上传中断');
+  };
+  xhr.send(f);
 }
 
 async function poll(){

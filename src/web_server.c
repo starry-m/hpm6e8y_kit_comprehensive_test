@@ -10,6 +10,7 @@
 #include "web_server.h"
 #include "app_api.h"
 #include "app_shared.h"
+#include "ota_service.h"
 #include "lwip/tcp.h"
 #include "lwip/ip.h"
 #include "lwip/pbuf.h"
@@ -19,12 +20,20 @@
 #include <stdlib.h>
 
 #define HTTP_MAX_CONN   4
-#define HTTP_REQ_BUF    768
+#define HTTP_REQ_BUF    1024
 
 typedef struct {
     bool used;
     bool closing;
+    bool headers_done;
+    bool ota_post;
+    bool streaming;
     uint16_t len;
+    uint32_t ota_expected;
+    uint32_t ota_received;
+    const char *tx_body;
+    uint32_t tx_len;
+    uint32_t tx_offset;
     char buf[HTTP_REQ_BUF];
 } http_conn_t;
 
@@ -107,7 +116,9 @@ static void fill_json(char *out, size_t out_size)
         "\"sdram_runs\":%lu,\"sdram_busy\":%u,"
         "\"temp_valid\":%u,\"temp_c_x10\":%d,"
         "\"can_valid\":%u,\"can_pass\":%u,\"can_a\":%u,\"can_b\":%u,"
-        "\"can_passed\":%lu,\"can_total\":%lu,\"can_busy\":%u}",
+        "\"can_passed\":%lu,\"can_total\":%lu,\"can_busy\":%u,"
+        "\"ota_state\":%u,\"ota_received\":%lu,\"ota_total\":%lu,\"ota_error\":%d,"
+        "\"ota_running_app\":%u,\"ota_version\":%lu}",
         (unsigned long) st.uptime_ms,
         st.core1_alive, st.master_link, st.master_scan_done, st.master_started,
         (int) st.master_init_result, (int) st.master_start_result,
@@ -127,7 +138,10 @@ static void fill_json(char *out, size_t out_size)
         (unsigned long) st.sdram_runs, st.sdram_busy,
         st.temp_valid, (int) st.temp_c_x10,
         st.can_valid, st.can_pass, st.can_a, st.can_b,
-        (unsigned long) st.can_passed, (unsigned long) st.can_total, st.can_busy);
+        (unsigned long) st.can_passed, (unsigned long) st.can_total, st.can_busy,
+        (unsigned) ota_service_state(), (unsigned long) ota_service_received(),
+        (unsigned long) ota_service_total(), (int) ota_service_last_error(),
+        (unsigned) ota_service_running_app(), (unsigned long) ota_service_current_version());
 }
 
 static int handle_cmd(const char *query, char *resp, size_t resp_size)
@@ -167,6 +181,9 @@ static int handle_cmd(const char *query, char *resp, size_t resp_size)
             app_set_pdo_out(parse_u32(val));
             ok = 1;
         }
+    } else if (strcmp(action, "reboot") == 0) {
+        ota_service_request_reboot(400U);
+        ok = 1;
     }
     snprintf(resp, resp_size, "{\"ok\":%d,\"action\":\"%s\"}", ok, action);
     return ok;
@@ -175,11 +192,72 @@ static int handle_cmd(const char *query, char *resp, size_t resp_size)
 /* ------------------------------------------------------------------------- */
 /* TCP callbacks                                                              */
 /* ------------------------------------------------------------------------- */
+static void http_stream_pump(struct tcp_pcb *tpcb, http_conn_t *c)
+{
+    while (c->tx_offset < c->tx_len) {
+        u16_t sndbuf = tcp_sndbuf(tpcb);
+        if (sndbuf == 0U) {
+            break;
+        }
+        uint32_t left = c->tx_len - c->tx_offset;
+        u16_t n = (u16_t) (left > 2048U ? 2048U : left);
+        if (n > sndbuf) {
+            n = sndbuf;
+        }
+        if (tcp_write(tpcb, c->tx_body + c->tx_offset, n, TCP_WRITE_FLAG_COPY) != ERR_OK) {
+            break;
+        }
+        c->tx_offset += n;
+    }
+    tcp_output(tpcb);
+    if (c->tx_offset >= c->tx_len) {
+        c->streaming = false;
+        c->closing = true;
+    }
+}
+
+static void http_send_stream(struct tcp_pcb *tpcb, http_conn_t *c, const char *status,
+                             const char *ctype, const char *body, uint32_t body_len)
+{
+    char hdr[192];
+    int n = snprintf(hdr, sizeof(hdr),
+                     "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %lu\r\n"
+                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+                     status, ctype, (unsigned long) body_len);
+    if (n < 0) {
+        n = 0;
+    }
+    c->tx_body = body;
+    c->tx_len = body_len;
+    c->tx_offset = 0;
+    c->streaming = true;
+    c->closing = false;
+    if (tcp_write(tpcb, hdr, (u16_t) n, TCP_WRITE_FLAG_COPY) != ERR_OK) {
+        tcp_arg(tpcb, NULL);
+        tcp_recv(tpcb, NULL);
+        tcp_sent(tpcb, NULL);
+        tcp_err(tpcb, NULL);
+        tcp_close(tpcb);
+        c->used = false;
+        c->closing = false;
+        c->streaming = false;
+        return;
+    }
+    http_stream_pump(tpcb, c);
+}
+
 static err_t http_sent(void *arg, struct tcp_pcb *tpcb, u16_t len)
 {
     http_conn_t *c = (http_conn_t *) arg;
     (void) len;
-    if ((c != NULL) && c->closing) {
+    if (c == NULL) {
+        return ERR_OK;
+    }
+    if (c->streaming) {
+        http_stream_pump(tpcb, c);
+        return ERR_OK;
+    }
+    if (c->closing) {
         tcp_arg(tpcb, NULL);
         tcp_recv(tpcb, NULL);
         tcp_sent(tpcb, NULL);
@@ -196,8 +274,12 @@ static void http_err(void *arg, err_t err)
     http_conn_t *c = (http_conn_t *) arg;
     (void) err;
     if (c != NULL) {
+        if (c->ota_post) {
+            ota_service_abort();
+        }
         c->used = false;
         c->closing = false;
+        c->ota_post = false;
     }
 }
 
@@ -228,6 +310,125 @@ static void http_send(struct tcp_pcb *tpcb, http_conn_t *c, const char *status,
     tcp_output(tpcb);
 }
 
+static bool starts_with_ci(const char *s, const char *prefix)
+{
+    while (*prefix) {
+        char a = *s++;
+        char b = *prefix++;
+        if (a >= 'A' && a <= 'Z') {
+            a = (char) (a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (char) (b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int parse_content_length(const char *hdr)
+{
+    const char *p = hdr;
+    while ((p = strstr(p, "\r\n")) != NULL) {
+        p += 2;
+        if (starts_with_ci(p, "Content-Length:")) {
+            p += 15;
+            while (*p == ' ' || *p == '\t') {
+                p++;
+            }
+            if (*p < '0' || *p > '9') {
+                return -1;
+            }
+            return (int) strtoul(p, NULL, 10);
+        }
+    }
+    return -1;
+}
+
+static void ota_send_json(struct tcp_pcb *tpcb, http_conn_t *c, bool ok, const char *msg, int err)
+{
+    char resp[192];
+    int n = snprintf(resp, sizeof(resp), "{\"ok\":%d,\"msg\":\"%s\",\"err\":%d}",
+                     ok ? 1 : 0, msg, err);
+    if (n < 0) {
+        n = 0;
+    }
+    if ((size_t) n >= sizeof(resp)) {
+        n = (int) sizeof(resp) - 1;
+    }
+    http_send(tpcb, c, "200 OK", "application/json", resp, (uint16_t) n);
+}
+
+static void http_ota_consume(struct tcp_pcb *tpcb, http_conn_t *c, const uint8_t *data, uint16_t len)
+{
+    int r;
+
+    if (!c->ota_post || c->closing || (len == 0U)) {
+        return;
+    }
+    if ((c->ota_received + len) > c->ota_expected) {
+        c->ota_post = false;
+        ota_service_abort();
+        ota_send_json(tpcb, c, false, "body exceeds content-length", -110);
+        return;
+    }
+    r = ota_service_feed(data, len);
+    c->ota_received += len;
+
+    if (r < 0) {
+        int err = ota_service_last_error();
+        c->ota_post = false;
+        ota_service_abort();
+        ota_send_json(tpcb, c, false, "firmware write/verify failed", err);
+        return;
+    }
+    if (r == 1) {
+        c->ota_post = false;
+        ota_send_json(tpcb, c, true, "upgrade complete, rebooting", 0);
+        ota_service_request_reboot(1500U);
+        return;
+    }
+    if (c->ota_received >= c->ota_expected) {
+        c->ota_post = false;
+        if (ota_service_finish() == 0) {
+            ota_send_json(tpcb, c, true, "upgrade complete, rebooting", 0);
+            ota_service_request_reboot(1500U);
+        } else {
+            int err = ota_service_last_error();
+            ota_service_abort();
+            ota_send_json(tpcb, c, false, "incomplete firmware package", err);
+        }
+    }
+}
+
+static bool http_start_ota_post(struct tcp_pcb *tpcb, http_conn_t *c)
+{
+    int clen = parse_content_length(c->buf);
+
+    if (clen <= 0) {
+        c->ota_post = false;
+        ota_send_json(tpcb, c, false, "missing or invalid Content-Length", -111);
+        return true;
+    }
+    if (ota_service_state() == OTA_STATE_RECEIVING) {
+        c->ota_post = false;
+        ota_send_json(tpcb, c, false, "another OTA upload is in progress", -112);
+        return true;
+    }
+    if (!ota_service_begin((uint32_t) clen)) {
+        int err = ota_service_last_error();
+        c->ota_post = false;
+        ota_send_json(tpcb, c, false, "cannot start OTA", err);
+        return true;
+    }
+    c->ota_post = true;
+    c->ota_expected = (uint32_t) clen;
+    c->ota_received = 0;
+    return false;
+}
+
 static void http_handle_request(struct tcp_pcb *tpcb, http_conn_t *c)
 {
     static char json[1536];
@@ -256,8 +457,8 @@ static void http_handle_request(struct tcp_pcb *tpcb, http_conn_t *c)
         static const char bad[] = "bad request";
         http_send(tpcb, c, "400 Bad Request", "text/plain", bad, (uint16_t) (sizeof(bad) - 1));
     } else if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
-        http_send(tpcb, c, "200 OK", "text/html; charset=utf-8",
-                  s_index_html, (uint16_t) (sizeof(s_index_html) - 1));
+        http_send_stream(tpcb, c, "200 OK", "text/html; charset=utf-8",
+                         s_index_html, (uint32_t) (sizeof(s_index_html) - 1));
     } else if (strcmp(path, "/api/status") == 0) {
         fill_json(json, sizeof(json));
         http_send(tpcb, c, "200 OK", "application/json", json, (uint16_t) strlen(json));
@@ -273,10 +474,13 @@ static void http_handle_request(struct tcp_pcb *tpcb, http_conn_t *c)
 static err_t http_recv(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err)
 {
     http_conn_t *c = (http_conn_t *) arg;
-    u16_t n;
+    u16_t consumed = 0;
 
     (void) err;
     if (p == NULL) {
+        if ((c != NULL) && c->ota_post) {
+            ota_service_abort();
+        }
         tcp_arg(tpcb, NULL);
         tcp_recv(tpcb, NULL);
         tcp_sent(tpcb, NULL);
@@ -285,27 +489,89 @@ static err_t http_recv(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t er
         if (c != NULL) {
             c->used = false;
             c->closing = false;
+            c->ota_post = false;
         }
         return ERR_OK;
     }
     if (c == NULL) {
+        tcp_recved(tpcb, p->tot_len);
         pbuf_free(p);
         return ERR_OK;
     }
 
-    n = p->tot_len;
-    if ((uint32_t) c->len + n >= sizeof(c->buf)) {
-        n = (u16_t) (sizeof(c->buf) - 1U - c->len);
+    if (!c->headers_done) {
+        while ((consumed < p->tot_len) && !c->headers_done) {
+            u16_t space = (u16_t) (sizeof(c->buf) - 1U - c->len);
+            if (space == 0U) {
+                static const char big[] = "header too large";
+                tcp_recved(tpcb, p->tot_len);
+                pbuf_free(p);
+                http_send(tpcb, c, "400 Bad Request", "text/plain", big, (uint16_t) (sizeof(big) - 1));
+                return ERR_OK;
+            }
+            u16_t n = (u16_t) (p->tot_len - consumed);
+            if (n > space) {
+                n = space;
+            }
+            pbuf_copy_partial(p, c->buf + c->len, n, consumed);
+            consumed = (u16_t) (consumed + n);
+            c->len = (uint16_t) (c->len + n);
+            c->buf[c->len] = '\0';
+
+            char *end = strstr(c->buf, "\r\n\r\n");
+            if (end != NULL) {
+                uint16_t hdr_len = (uint16_t) (end - c->buf) + 4U;
+                uint16_t extra = (uint16_t) (c->len - hdr_len);
+                c->headers_done = true;
+                c->buf[hdr_len] = '\0';
+                consumed = (u16_t) (consumed - extra); /* pbuf bytes from here are body */
+
+                if (strncmp(c->buf, "POST ", 5) == 0) {
+                    const char *rp = c->buf + 5;
+                    char path[32];
+                    int pi = 0;
+                    while (*rp && *rp != ' ' && *rp != '?' && pi < (int) sizeof(path) - 1) {
+                        path[pi++] = *rp++;
+                    }
+                    path[pi] = '\0';
+                    if (strcmp(path, "/api/ota") == 0) {
+                        (void) http_start_ota_post(tpcb, c);
+                    } else {
+                        static const char nf[] = "not found";
+                        http_send(tpcb, c, "404 Not Found", "text/plain", nf, (uint16_t) (sizeof(nf) - 1));
+                    }
+                } else if (strncmp(c->buf, "GET ", 4) == 0) {
+                    http_handle_request(tpcb, c);
+                } else {
+                    static const char bad[] = "bad request";
+                    http_send(tpcb, c, "400 Bad Request", "text/plain", bad, (uint16_t) (sizeof(bad) - 1));
+                }
+                break;
+            }
+        }
+        if (!c->headers_done) {
+            tcp_recved(tpcb, p->tot_len);
+            pbuf_free(p);
+            return ERR_OK;
+        }
     }
-    pbuf_copy_partial(p, c->buf + c->len, n, 0);
-    c->len = (uint16_t) (c->len + n);
-    c->buf[c->len] = '\0';
+
+    if (c->ota_post && !c->closing) {
+        uint8_t tmp[512];
+        u16_t offset = consumed;
+        while ((offset < p->tot_len) && c->ota_post && !c->closing) {
+            u16_t n = (u16_t) (p->tot_len - offset);
+            if (n > sizeof(tmp)) {
+                n = (u16_t) sizeof(tmp);
+            }
+            pbuf_copy_partial(p, tmp, n, offset);
+            offset = (u16_t) (offset + n);
+            http_ota_consume(tpcb, c, tmp, n);
+        }
+    }
+
     tcp_recved(tpcb, p->tot_len);
     pbuf_free(p);
-
-    if (!c->closing && (strstr(c->buf, "\r\n\r\n") != NULL)) {
-        http_handle_request(tpcb, c);
-    }
     return ERR_OK;
 }
 

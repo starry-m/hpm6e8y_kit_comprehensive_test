@@ -31,6 +31,7 @@
 #include "oled_app.h"
 #include "temp_service.h"
 #include "web_server.h"
+#include "ota_service.h"
 
 #include "usbd_core.h"
 #include "usbd_rndis.h"
@@ -330,6 +331,7 @@ int main(void)
     board_init();
     printf("\n=== HPM6E8Y KIT comprehensive test (Core0) ===\n");
 
+    ota_service_init();
     oled_app_init();
     can_service_init();
     temp_service_init();
@@ -339,7 +341,7 @@ int main(void)
 
     init_esc_slave();
     init_usb_rndis();
-
+    printf("app started\n");
     /* Release Core1 (CherryECAT master) */
     multicore_release_cpu(HPM_CORE1, SEC_CORE_IMG_START);
     core1_released = true;
@@ -349,6 +351,7 @@ int main(void)
         lwip_service_traffic();
         sys_check_timeouts();
         oled_app_poll();
+        ota_service_poll();
 
         if (bRunApplication) {
             MainLoop();
