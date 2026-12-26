@@ -151,7 +151,7 @@ ethercat rescan             # 重新扫描总线
 - **H3（2×10，PC/PD/PE 口）**：PC2/3、PC6/7、PC10~13、PC16/17、PC22、PC29~31、PD7/8/9、PE4/PE5，pin20 = GND。
 - **H4（1×10）**：PB25/PB27/PB24/PB29/PB26/PB31/PB28/PB30，pin9 = +3.3V，pin10 = +5V。
 
-在不使用板载 FPGA（PPI）的前提下，H3 上的 PPI 复用脚均可自由使用；ECAT OUT 的 PE4/PE5 为软件 GPIO，可挪到其它空闲脚。基于现有已验证的 `samples/motor_ctrl/drv8305_foc`（BOOSTXL-DRV8305EVM + MT6701）方案，推荐引脚分配如下。
+本板原理图未使用 PPI/FPGA，H3 上的 PC/PD/PE 引脚均可自由使用；ECAT OUT 的 PE4/PE5 为软件 GPIO，可挪到其它空闲脚。基于现有已验证的 `samples/motor_ctrl/drv8305_foc`（BOOSTXL-DRV8305EVM + MT6701）方案，推荐引脚分配如下。
 
 ### DRV8305 六路 PWM（PWM1 硬件互补对）
 
